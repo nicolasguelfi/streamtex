@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.87] — 2026-12-06 — stx release deploys with POST /deploy (#165)
+
 ### Fixed
 
 - **`stx release` deploys with `POST /deploy` (#165).** A newer Coolify answers `GET /deploy` with

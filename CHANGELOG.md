@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.86] — 2026-12-06 — Coolify domains past 2048 characters (#164)
+
 ### Fixed
 
 - **`stx release setup --domains` past 2048 characters of domains (#164).** Coolify's API refuses a

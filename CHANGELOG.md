@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`stx release setup --domains` past 2048 characters of domains (#164).** Coolify's API refuses a
+  longer list (HTTP 422); with 44 sites, the static application needed 2213. Past the limit, the
+  domains are now written in Coolify's database over ssh, as `stx release rebuild` does for the
+  Dockerfile, with the API's checks (format, duplicates, a domain held by another application), the
+  domains and labels in place kept under `<root>/domains/`, and the value read back. Coolify reuses the
+  labels it keeps at each deployment: they are emptied, so the next deployment makes them again from
+  the new domains (it needs Coolify to manage the labels: "Container Labels: Readonly" on).
+  `--dry-run` tells each list's length past the limit; `setup --migrate` goes the same way. In
+  Coolify's interface, the other settings stay editable, but a list past 2048 characters cannot be
+  edited there.
+
 ## [0.7.85] — 2026-11-22 — line-height presets and space between list items (#158, #159)
 
 ### Added

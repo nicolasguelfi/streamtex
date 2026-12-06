@@ -200,6 +200,93 @@ def test_domains_dry_run_writes_nothing(cfg, monkeypatch):
                     "  demo-live: 1 domain(s), 1 added, 0 removed", "    + https://deck.example.org"]
 
 
+# -- #164: past Coolify's 2048 characters, the domains go in its database --------------------------
+
+class DomainsDb:
+    """An ssh target whose Coolify database holds two applications."""
+    kind = "ssh"
+
+    def __init__(self, managed="true", other="https://elsewhere.example.org"):
+        self.cfg = {"coolify_db": "coolify-db"}
+        self.db = {"st1": ["https://old.example.org/html", managed, "bGFiZWxz"], "ot1": [other, "true", ""]}
+        self.files, self.sql = {}, []
+
+    def path(self, *parts):
+        return "/".join(["/data/stx/docs", *parts])
+
+    def write(self, dest, content, mode=None):
+        self.files[dest] = content
+
+    def sh(self, cmd, check=True, input=None):
+        import re
+        self.sql.append(input)
+        out = ""
+        if input.startswith("SELECT a.uuid"):
+            out = "".join(f"{u}\t{f}\t{m}\t{lab}\n" for u, (f, m, lab) in self.db.items())
+        elif input.startswith("UPDATE"):
+            u = re.search(r"uuid = '([^']+)'", input).group(1)
+            self.db[u][0], self.db[u][2] = re.search(r"fqdn = '([^']*)'", input).group(1), ""
+            out = f"{len(self.db[u][0])}\n"
+        elif input.startswith("SELECT coalesce(fqdn"):
+            out = self.db[re.search(r"uuid = '([^']+)'", input).group(1)][0] + "\n"
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+
+def _long(n=80):
+    return ",".join(f"https://site{i:02d}.example.org/html" for i in range(n))
+
+
+def test_short_domains_go_through_the_api(cfg):
+    fake, t = FakeCoolify(), DomainsDb()
+    tcfg = {"static_uuid": "st1", "static_app": "demo-static"}
+    coolify.set_domains(fake, t, tcfg, "static", "st1", "https://deck.example.org/html", print)
+    assert fake.calls == [("PATCH", "/applications/st1", {"domains": "https://deck.example.org/html"})]
+    assert t.sql == []
+
+
+def test_long_domains_are_written_in_the_database(cfg):
+    fake, t, said = FakeCoolify(), DomainsDb(), []
+    value = _long()
+    assert len(value) > coolify.API_DOMAINS_MAX
+    coolify.set_domains(fake, t, {"static_uuid": "st1", "static_app": "demo-static"}, "static", "st1",
+                        value, said.append)
+    assert fake.calls == []                                               # never the API
+    assert t.db["st1"][0] == value and t.db["st1"][2] == ""               # labels emptied: made again
+    [(backup, kept)] = t.files.items()
+    assert backup.startswith("/data/stx/docs/domains/st1.") and '"https://old.example.org/html"' in kept
+    assert any("read back" in m for m in said)
+
+
+@pytest.mark.parametrize("db, value, match", [
+    (DomainsDb(managed="false"), _long(), "does not manage the labels"),
+    (DomainsDb(other="https://site03.example.org/html"), _long(), "held by another application"),
+    (DomainsDb(), _long() + ",https://x.example.org/'; DROP TABLE applications; --", "would accept"),
+    (DomainsDb(), _long() + ",https://site00.example.org/html", "listed twice"),
+])
+def test_database_write_refuses_what_the_api_would(cfg, db, value, match):
+    with pytest.raises(ReleaseError, match=match):
+        coolify.write_domains(db, "st1", value, print)
+    assert db.db["st1"][0] == "https://old.example.org/html" and not db.files
+
+
+def test_long_domains_need_an_ssh_target(cfg):
+    with pytest.raises(ReleaseError, match="only an ssh target"):
+        coolify.set_domains(FakeCoolify(), None, {"static_app": "demo-static"}, "static", "st1", _long(), print)
+
+
+def test_domains_dry_run_tells_the_length_past_the_limit(cfg, monkeypatch):
+    fake = FakeCoolify()
+    monkeypatch.setattr(coolify, "Coolify", lambda root, env: fake)
+    monkeypatch.setattr(coolify, "domains_for", lambda c, t: {"static": _long(), "live": "https://deck.example.org"})
+    tcfg = {"coolify_env": "x", "static_uuid": "st1", "live_uuid": "lv1",
+            "static_app": "demo-static", "live_app": "demo-live"}
+    said = []
+    coolify.apply_domains(cfg, tcfg, said.append, dry_run=True)
+    assert f"    {len(_long())} characters, over the 2048 of Coolify's API: written in Coolify's database over ssh" \
+        in said
+    assert all(m == "GET" for m, _, _ in fake.calls)
+
+
 def test_dry_run_goes_with_domains_and_never_deploys():
     r = CliRunner().invoke(setup_cmd, ["--dry-run"])
     assert r.exit_code == 1 and "goes with --domains" in r.output

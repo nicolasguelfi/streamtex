@@ -455,14 +455,14 @@ def setup_cmd(target, apply_, show, domains, deploy, dry_run, migrate):
                      f"$(docker ps -q --filter name={uuid} | head -1)", check=False)
             return f"/srv/{migrate}" in r.stdout.split()
         try:
-            done = coolify.migrate(cfg, t.cfg, migrate, mounted, click.echo)
+            done = coolify.migrate(cfg, t.cfg, migrate, mounted, click.echo, t)
         finally:
             save_state(cfg.root, state)
         click.echo(f"{migrate}: built from the repository from now on — `stx release rebuild` after each lock"
                    if done else f"{STATE_FILE}: the new application recorded")
         return
     if domains:
-        coolify.apply_domains(cfg, t.cfg, click.echo, deploy, dry_run)
+        coolify.apply_domains(cfg, t.cfg, click.echo, deploy, dry_run, t)
         if dry_run:
             click.echo("dry run: nothing written (drop --dry-run to write the domains)")
         return

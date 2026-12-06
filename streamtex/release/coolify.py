@@ -243,13 +243,82 @@ def _create_from_repo(co: Coolify, cfg: ReleaseConfig, tcfg: dict, face: str, pr
     return created["uuid"]
 
 
+API_DOMAINS_MAX = 2048                    # Coolify's API (and its interface) refuse a longer list (#164)
+_DOMAIN = re.compile(r"https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(/[a-z0-9._~-]+)*")
+
+
+def set_domains(co: Coolify, t, tcfg: dict, face: str, uuid: str, value: str, echo) -> None:
+    """Through the API when Coolify accepts the list; longer, written in Coolify's database (#164)."""
+    if len(value) <= API_DOMAINS_MAX:
+        co.call("PATCH", f"/applications/{uuid}", {"domains": value})
+        return
+    if t is None or t.kind != "ssh":
+        raise ReleaseError(f"{tcfg[f'{face}_app']}: {len(value)} characters of domains, over the "
+                           f"{API_DOMAINS_MAX} of Coolify's API — only an ssh target writes them in its database")
+    echo(f"  {tcfg[f'{face}_app']}: {len(value)} characters of domains, over the {API_DOMAINS_MAX} of "
+         "Coolify's API: written in its database")
+    write_domains(t, _uuid(tcfg, face), value, echo)
+
+
+def write_domains(t, uuid: str, value: str, echo) -> None:
+    """Write the domains in Coolify's database, with the checks its API would make, then read them back.
+
+    Coolify reuses the labels it keeps for the application (``custom_labels``) at each deployment: they
+    are emptied, so that the next deployment makes them again from the new domains — Coolify's own
+    labels, which needs Coolify to manage them (``is_container_label_readonly_enabled``). The domains and
+    labels in place are kept first under ``<root>/domains/``."""
+    names = _split_domains(value)
+    bad = [d for d in names if not _DOMAIN.fullmatch(d)]
+    if bad:
+        raise ReleaseError(f"not a domain Coolify would accept: {', '.join(bad[:5])}")
+    if len(set(names)) != len(names) or ",".join(names) != value:
+        raise ReleaseError("domains: one listed twice, or not a plain comma-separated list")
+    rows = _psql(t, "SELECT a.uuid || chr(9) || coalesce(a.fqdn, '') || chr(9) || "
+                    "coalesce(s.is_container_label_readonly_enabled::text, '') || chr(9) || "
+                    "coalesce(encode(convert_to(a.custom_labels, 'UTF8'), 'base64'), '') "
+                    "FROM applications a LEFT JOIN application_settings s ON s.application_id = a.id "
+                    "WHERE a.deleted_at IS NULL;\n")
+    apps = {}
+    for row in rows.splitlines():
+        if row.count("\t") >= 3:
+            u, fqdn, managed, labels = row.split("\t", 3)
+            apps[u] = (fqdn, managed, labels)
+    if uuid not in apps:
+        raise ReleaseError(f"no application {uuid} in Coolify's database: nothing written")
+    fqdn, managed, labels = apps[uuid]
+    if managed != "true":
+        raise ReleaseError(f"Coolify does not manage the labels of {uuid} (Container Labels: Readonly off) — "
+                           "its labels would keep the old domains: nothing written")
+    held = {d: u for u, (f, _, _) in apps.items() if u != uuid for d in _split_domains(f)}
+    taken = [f"{d} ({held[d]})" for d in names if d in held]
+    if taken:
+        raise ReleaseError(f"domain(s) held by another application: {', '.join(taken[:5])}")
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    backup = t.path(DOMAINS, f"{uuid}.{stamp}.json")
+    t.write(backup, json.dumps({"uuid": uuid, "fqdn": fqdn, "custom_labels_base64": "".join(labels.split())},
+                               indent=1) + "\n")
+    echo(f"  domains and labels in place kept: {backup}")
+    out = _psql(t, f"UPDATE applications SET fqdn = '{value}', custom_labels = NULL, updated_at = now() "
+                   f"WHERE uuid = '{uuid}' RETURNING length(fqdn);\n")
+    if not out.strip():
+        raise ReleaseError(f"no application {uuid} in Coolify's database: nothing written")
+    back = _psql(t, f"SELECT coalesce(fqdn, '') FROM applications WHERE uuid = '{uuid}';\n").strip()
+    if back != value:
+        raise ReleaseError(f"the domains read back from Coolify ({len(back)} characters) are not the ones "
+                           f"written ({len(value)}) — check them in Coolify; kept: {backup}")
+    echo(f"  written in Coolify's database and read back ({len(value)} characters); its labels are made "
+         "again from them at the next deployment")
+
+
 def _split_domains(value) -> list[str]:
     return [d.strip() for d in str(value or "").split(",") if d.strip()]
 
 
-def apply_domains(cfg: ReleaseConfig, tcfg: dict, echo, deploy: bool = False, dry_run: bool = False) -> None:
+def apply_domains(cfg: ReleaseConfig, tcfg: dict, echo, deploy: bool = False, dry_run: bool = False,
+                  t=None) -> None:
     """Set both applications' domains from the site list; *dry_run* shows what each would get against
-    what it has, and writes nothing (#145, G9)."""
+    what it has, and writes nothing (#145, G9). A list longer than Coolify's API accepts is written in
+    Coolify's database over ssh, through the target *t* (#164)."""
     co = Coolify(cfg.root, tcfg["coolify_env"])
     wanted = domains_for(cfg, tcfg)
     for face in ("static", "live"):
@@ -261,13 +330,16 @@ def apply_domains(cfg: ReleaseConfig, tcfg: dict, echo, deploy: bool = False, dr
                 _split_domains(wanted[face])
             added, removed = [d for d in want if d not in now], [d for d in now if d not in want]
             echo(f"  {tcfg[f'{face}_app']}: {len(want)} domain(s), {len(added)} added, {len(removed)} removed")
+            if len(wanted[face]) > API_DOMAINS_MAX:
+                echo(f"    {len(wanted[face])} characters, over the {API_DOMAINS_MAX} of Coolify's API: "
+                     "written in Coolify's database over ssh")
             for d in added:
                 echo(f"    + {d}")
             for d in removed:
                 echo(f"    - {d}")
             continue
         if wanted[face]:
-            co.call("PATCH", f"/applications/{uuid}", {"domains": wanted[face]})
+            set_domains(co, t, tcfg, face, uuid, wanted[face], echo)
         echo(f"  {tcfg[f'{face}_app']}: domains {wanted[face] or '—'}")
         if deploy:
             co.call("GET", f"/deploy?uuid={uuid}")
@@ -336,7 +408,7 @@ def rebuild(cfg: ReleaseConfig, tcfg: dict, face: str, echo) -> None:
     deploy(co, uuid, echo)
 
 
-def migrate(cfg: ReleaseConfig, tcfg: dict, face: str, mounted, echo) -> bool:
+def migrate(cfg: ReleaseConfig, tcfg: dict, face: str, mounted, echo, t=None) -> bool:
     """Move a face from its pasted-Dockerfile application to one built from the repository, in two runs.
 
     1st run: the old application is renamed ``<name>-inline`` and the new one created (no domain), then the
@@ -370,7 +442,7 @@ def migrate(cfg: ReleaseConfig, tcfg: dict, face: str, mounted, echo) -> bool:
                            f"{tcfg['root']}/{face} → /srv/{face}, then run this command again")
     wanted = domains_for(cfg, tcfg)[face]
     co.call("PATCH", f"/applications/{old}", {"domains": ""})     # Coolify refuses a domain held twice
-    co.call("PATCH", f"/applications/{current['uuid']}", {"domains": wanted})
+    set_domains(co, t, {**tcfg, f"{face}_uuid": current["uuid"]}, face, current["uuid"], wanted, echo)
     echo(f"  {name}: domains {wanted}")
     deploy(co, current["uuid"], echo, restart=True)               # the same image, with its domains
     co.call("POST", f"/applications/{old}/stop")
@@ -384,6 +456,7 @@ def migrate(cfg: ReleaseConfig, tcfg: dict, face: str, mounted, echo) -> bool:
 _PSQL = "docker exec -i {db} psql -U coolify -d coolify -v ON_ERROR_STOP=1 -qtA"
 _TAG = "$stx_dockerfile$"                 # dollar quoting: the Dockerfile goes in unchanged
 BACKUPS = "dockerfiles"                   # under the target's root, beside static/ and live/: never served
+DOMAINS = "domains"                       # the domains and labels in place before a database write (#164)
 
 
 def _psql(t, sql: str) -> str:

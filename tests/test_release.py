@@ -340,7 +340,9 @@ class FakeCoolify:
             return {}
         if path.startswith("/deployments/"):
             return {"status": "finished"}
-        if path.startswith("/deploy?"):
+        if path.startswith("/deploy"):
+            if method != "POST":                           # Coolify answers a GET with HTTP 405
+                raise ReleaseError(f"Coolify {method} {path} → HTTP 405: This endpoint has changed to a POST request.")
             return {"deployments": [{"deployment_uuid": "d1"}]}
         if path.endswith("/restart"):
             return {"deployment_uuid": "d2"}
@@ -622,7 +624,7 @@ def test_rebuild_writes_today_s_dockerfile_in_coolify(pasted):
     assert t.db["old1"] == today                                               # written unchanged
     [(backup, old)] = t.files.items()
     assert backup.startswith("/data/stx/docs/dockerfiles/Dockerfile.live.") and old == "FROM python:3.11\n# old\n"
-    assert ("GET", "/deploy?uuid=old1", None) in fake.calls                     # then rebuilt
+    assert ("POST", "/deploy", {"uuid": "old1"}) in fake.calls                  # then rebuilt
     assert any(m.startswith("  difference: ") for m in said) and any("read back" in m for m in said)
 
 

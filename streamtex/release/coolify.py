@@ -342,7 +342,7 @@ def apply_domains(cfg: ReleaseConfig, tcfg: dict, echo, deploy: bool = False, dr
             set_domains(co, t, tcfg, face, uuid, wanted[face], echo)
         echo(f"  {tcfg[f'{face}_app']}: domains {wanted[face] or '—'}")
         if deploy:
-            co.call("GET", f"/deploy?uuid={uuid}")
+            co.call("POST", "/deploy", {"uuid": uuid})
             echo(f"  {tcfg[f'{face}_app']}: deployment queued")
 
 
@@ -390,7 +390,8 @@ def _queued(answer: dict) -> str:
 
 def deploy(co: Coolify, uuid: str, echo, restart: bool = False) -> None:
     """Build and start (or, with *restart*, start again from the same image) and wait for the end."""
-    answer = co.call("POST", f"/applications/{uuid}/restart") if restart else co.call("GET", f"/deploy?uuid={uuid}")
+    # POST: a newer Coolify answers a GET /deploy with HTTP 405 (#165)
+    answer = co.call("POST", f"/applications/{uuid}/restart") if restart else co.call("POST", "/deploy", {"uuid": uuid})
     wait_deployment(co, _queued(answer), echo)
 
 

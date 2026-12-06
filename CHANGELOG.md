@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`stx release` deploys with `POST /deploy` (#165).** A newer Coolify answers `GET /deploy` with
+  HTTP 405 ("This endpoint has changed to a POST request"): `setup --domains --deploy`, `rebuild` and
+  `setup --migrate` stopped there. The other actions stx uses (start, restart, stop) were already POST.
+
 ## [0.7.86] — 2026-12-06 — Coolify domains past 2048 characters (#164)
 
 ### Fixed

@@ -287,6 +287,18 @@ def test_domains_dry_run_tells_the_length_past_the_limit(cfg, monkeypatch):
     assert all(m == "GET" for m, _, _ in fake.calls)
 
 
+def test_domains_deploy_posts(cfg, monkeypatch):
+    fake = FakeCoolify()                                        # #165: a GET /deploy answers HTTP 405
+    monkeypatch.setattr(coolify, "Coolify", lambda root, env: fake)
+    monkeypatch.setattr(coolify, "domains_for", lambda c, t: {"static": "https://deck.example.org/html",
+                                                               "live": "https://deck.example.org"})
+    tcfg = {"coolify_env": "x", "static_uuid": "st1", "live_uuid": "lv1",
+            "static_app": "demo-static", "live_app": "demo-live"}
+    coolify.apply_domains(cfg, tcfg, lambda m: None, deploy=True)
+    assert [c for c in fake.calls if "deploy" in c[1]] == [("POST", "/deploy", {"uuid": "st1"}),
+                                                          ("POST", "/deploy", {"uuid": "lv1"})]
+
+
 def test_dry_run_goes_with_domains_and_never_deploys():
     r = CliRunner().invoke(setup_cmd, ["--dry-run"])
     assert r.exit_code == 1 and "goes with --domains" in r.output

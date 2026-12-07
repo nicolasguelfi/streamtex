@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.88] — 2026-12-07 — HTML export: a frame in the live app is a frame in the export (#166)
+
 ### Fixed
 
 - **HTML export: what is a frame in the live app is a frame in the export (#166).** `st_html(html,

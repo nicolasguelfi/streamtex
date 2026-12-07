@@ -2682,7 +2682,7 @@ wheels = [
 
 [[package]]
 name = "streamtex"
-version = "0.7.87"
+version = "0.7.88"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },

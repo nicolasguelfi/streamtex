@@ -190,12 +190,13 @@ class TestExportRendering:
     @patch("streamtex.tikz.st")
     @patch("streamtex.tikz._compile_tikz", return_value=FAKE_SVG)
     def test_export_svg_when_active(self, mock_compile, mock_st):
-        """When export is active and compilation succeeds, SVG is appended."""
+        """When export is active and compilation succeeds, the SVG is exported in a frame, as live (export1)."""
         reset_export_buffer(ExportConfig(enabled=True))
         st_tikz(SAMPLE_CODE)
         html = generate_export_html()
+        assert "<iframe srcdoc='" in html
         assert "stx-tikz" in html
-        assert "<svg" in html
+        assert "&lt;svg" in html
 
     @patch("streamtex.tikz.st")
     @patch("streamtex.tikz._compile_tikz", side_effect=FileNotFoundError("not found"))

@@ -1,9 +1,12 @@
 """Unit tests for streamtex.export — buffer, config, global functions, st_html."""
 
+import html as html_lib
 import os
 import re
 import tempfile
 from unittest.mock import patch
+
+import pytest
 
 import streamtex.export as export_mod
 from streamtex.export import (
@@ -385,14 +388,54 @@ class TestStHtml:
         assert "scrolling" not in call_args[1]
 
     @patch("streamlit.iframe")
-    def test_iframe_buffer_gets_raw_html(self, mock_iframe):
-        """Export buffer receives the original HTML, not the iframe-wrapped version."""
+    def test_iframe_is_a_frame_in_the_export_too(self, mock_iframe):
+        """export1: a frame in the live app is a frame in the export — same document, height and rights."""
         reset_export_buffer(ExportConfig(enabled=True))
-        st_html("<p>chart</p>", height=300)
+        st_html("<p id='d0' style='font-size:16vw'>chart</p>", height=300, light_bg=True)
+        live_doc = mock_iframe.call_args[0][0]
         exported = generate_export_html()
-        assert "<p>chart</p>" in exported
-        # _IFRAME_BASE should NOT leak into export buffer
-        assert "font-family:Source Sans Pro" not in exported
+        m = re.search(r"<iframe srcdoc='([^']*)' height=\"(\d+)\"[^>]*sandbox=\"([^\"]*)\" allow=\"([^\"]*)\"",
+                      exported)
+        assert m, exported[-800:]
+        assert html_lib.unescape(m.group(1)) == live_doc                     # the very document drawn live
+        assert int(m.group(2)) == mock_iframe.call_args[1]["height"] == 300
+        assert set(m.group(3).split()) >= {"allow-scripts", "allow-same-origin", "allow-popups",
+                                           "allow-popups-to-escape-sandbox", "allow-downloads", "allow-modals"}
+        assert "clipboard-write" in m.group(4)
+        assert "<p id='d0'" not in exported                                   # never pasted in the page
+
+    @patch("streamtex.export.st")
+    def test_inline_stays_in_the_page(self, mock_st):
+        reset_export_buffer(ExportConfig(enabled=True))
+        st_html("<p>hi</p>")
+        assert '<div class="stx-el" style="align-self:stretch"><p>hi</p></div>' in generate_export_html()
+
+    @pytest.mark.parametrize("height, light_bg, zoom", [(0, False, None), (0, True, 120), (240, False, None),
+                                                         (240, True, 80)])
+    def test_live_and_export_read_one_decision(self, height, light_bg, zoom):
+        """Every case of st_html: the export's structure is the live one (frame or page, height, document)."""
+        from streamtex.export import export_markup, html_render
+        with patch("streamtex.spacing.get_section_zoom", return_value=zoom):
+            r = html_render("<b>x</b>", height=height, light_bg=light_bg)
+            with patch("streamlit.iframe") as fr, patch("streamtex.export.st") as st_mod:
+                st_mod.iframe = fr
+                reset_export_buffer(ExportConfig(enabled=True))
+                st_html("<b>x</b>", height=height, light_bg=light_bg)
+                exported = generate_export_html()
+        assert export_markup(r) in exported
+        if height:
+            fr.assert_called_once_with(r.document, height=height)
+            assert r.document.startswith(export_mod._IFRAME_BASE)
+            assert ("color-scheme:light" in r.document) is light_bg
+        else:
+            st_mod.html.assert_called_once_with(r.document)
+        assert ("zoom:" in r.content) is bool(zoom)
+
+    def test_srcdoc_keeps_links_visible_to_the_path_rewrites(self):
+        from streamtex.export import _srcdoc
+        out = _srcdoc("<img src=\"data/a.png\"><a href='x'>&amp;</a>")
+        assert 'src="data/a.png"' in out and "<" not in out and "'" not in out
+        assert html_lib.unescape(out) == "<img src=\"data/a.png\"><a href='x'>&amp;</a>"
 
 
 # ---------------------------------------------------------------------------

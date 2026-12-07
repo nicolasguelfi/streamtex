@@ -896,6 +896,69 @@ _LIGHT_SCHEME = "<style>:root{color-scheme:light}</style>"
 # Injected into iframes (height > 0) to ensure consistent font rendering.
 _IFRAME_BASE = "<style>body{font-family:Source Sans Pro,sans-serif;margin:0;}</style>"
 
+# The rights of Streamlit's own frame (streamlit/static/static/js/IFrameUtil.*.js, Streamlit 1.57): the exported
+# frame gets exactly these, so that what works in the live app (scripts, clipboard, new tabs, downloads) works
+# in the export (export1, NG 2026-12-07).
+FRAME_SANDBOX = ("allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-same-origin "
+                 "allow-scripts allow-downloads")
+FRAME_ALLOW = ("accelerometer; ambient-light-sensor; autoplay; battery; camera; clipboard-write; document-domain; "
+               "encrypted-media; fullscreen; geolocation; gyroscope; layout-animations; legacy-image-formats; "
+               "magnetometer; microphone; midi; oversized-images; payment; picture-in-picture; "
+               "publickey-credentials-get; sync-xhr; usb; vr ; wake-lock; xr-spatial-tracking")
+
+
+@dataclass(frozen=True)
+class HtmlRender:
+    """How ``st_html`` draws a fragment, decided ONCE and read by both the live app and the export, so that
+    the two cannot differ (export1, NG 2026-12-07).
+
+    ``framed``: in a frame of its own (``height > 0``) — its own document, its own scripts, ids and viewport
+    units — or in the page. ``document``: what is drawn (the frame's whole document, or the page fragment).
+    ``content``: the fragment before the frame's base (what the search records)."""
+    framed: bool
+    document: str
+    content: str
+    height: int = 0
+
+
+def html_render(html: str, *, height: int = 0, light_bg: bool = False) -> HtmlRender:
+    """The one decision behind ``st_html``: section spacing and zoom, frame or page, base, light scheme."""
+    from .spacing import get_section_horizontal, get_section_zoom
+    _sh = get_section_horizontal()
+    _sz = get_section_zoom()
+    _parts = []
+    if _sh is not None:
+        if _sh.left:
+            _parts.append(f"margin-left: {_sh.left};")
+        if _sh.right:
+            _parts.append(f"margin-right: {_sh.right};")
+    if _sz is not None:
+        _parts.append(f"zoom: {_sz / 100};")
+    if _parts:
+        html = f'<div style="{" ".join(_parts)}">{html}</div>'
+    drawn = f"{_LIGHT_SCHEME}{html}" if light_bg else html
+    if height > 0:
+        return HtmlRender(True, f"{_IFRAME_BASE}{drawn}", html, height)
+    return HtmlRender(False, drawn, html)
+
+
+def _srcdoc(document: str) -> str:
+    """A frame's document as a ``srcdoc='…'`` value. ``"`` stays as it is, so that the export's path rewrites
+    (``src="data/…"``, ``app/static/…``) still see the frame's links; ``<`` and ``>`` are escaped, so that no
+    pass over the page takes the frame's tags for the page's."""
+    return (document.replace("&", "&amp;").replace("'", "&#39;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def export_markup(r: HtmlRender) -> str:
+    """The export of a fragment: a frame where the live app has a frame (same height, same document, same
+    rights), the fragment itself where the live app puts it in the page."""
+    if r.framed:
+        return (f'<div class="stx-el stx-frame" style="align-self:stretch">'
+                f'<iframe srcdoc=\'{_srcdoc(r.document)}\' height="{r.height}" '
+                f'style="width:100%;height:{r.height}px;border:0;display:block;" '
+                f'sandbox="{FRAME_SANDBOX}" allow="{FRAME_ALLOW}"></iframe></div>')
+    return f'<div class="stx-el" style="align-self:stretch">{r.content}</div>'
+
 
 def st_html(html: str, *, height: int = 0, light_bg: bool = False,
             scrolling: bool = False) -> None:
@@ -905,12 +968,16 @@ def st_html(html: str, *, height: int = 0, light_bg: bool = False,
     Internal modules use ``_render`` (backward-compat alias); project blocks
     should import ``st_html`` from ``streamtex``.
 
+    The live app and the export read the same decision (``html_render``): what is a frame in the live app is a
+    frame in the export — an ``<iframe srcdoc>`` of the same height, document and rights — so scripts, ids,
+    ``vw`` sizes and themes behave the same in both (export1, NG 2026-12-07).
+
     Parameters
     ----------
     height : int
         When > 0, use ``st.iframe()`` with an explicit pixel height
         instead of ``st.html()``.  This is required for content (e.g. SVG
-        diagrams, bar charts) that cannot be auto-sized by the Shadow DOM
+        diagrams, bar charts, scripts) that cannot be auto-sized by the Shadow DOM
         iframe.  The iframe automatically gets ``font-family: Source Sans Pro``
         and ``margin: 0`` injected via ``_IFRAME_BASE``.
     light_bg : bool
@@ -927,31 +994,15 @@ def st_html(html: str, *, height: int = 0, light_bg: bool = False,
     from . import pagewalk
     if pagewalk.muted():
         return          # content of another page: neither drawn nor exported (#121)
-    # Section-level horizontal spacing + zoom: wrap each fragment
-    from .spacing import get_section_horizontal, get_section_zoom
-    _sh = get_section_horizontal()
-    _sz = get_section_zoom()
-    _parts = []
-    if _sh is not None:
-        if _sh.left:
-            _parts.append(f"margin-left: {_sh.left};")
-        if _sh.right:
-            _parts.append(f"margin-right: {_sh.right};")
-    if _sz is not None:
-        _parts.append(f"zoom: {_sz / 100};")
-    if _parts:
-        html = f'<div style="{" ".join(_parts)}">{html}</div>'
-
-    live = f"{_LIGHT_SCHEME}{html}" if light_bg else html
-    if height > 0:
-        live = f"{_IFRAME_BASE}{live}"
-        st.iframe(live, height=height)
+    r = html_render(html, height=height, light_bg=light_bg)
+    if r.framed:
+        st.iframe(r.document, height=r.height)
     else:
-        st.html(live)
+        st.html(r.document)
     if _buffer is not None:
-        _buffer.append(f'<div class="stx-el" style="align-self:stretch">{html}</div>')
+        _buffer.append(export_markup(r))
     from .search import record_if_active
-    record_if_active(html)
+    record_if_active(r.content)
 
 
 _render = st_html  # backward-compat alias for internal modules

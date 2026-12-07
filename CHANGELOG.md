@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **HTML export: what is a frame in the live app is a frame in the export (#166).** `st_html(html,
+  height=N)` draws its fragment in a frame of its own in the live app, but the export pasted it into the
+  page. A size in `vw` then followed the window instead of the frame, the fragment's ids met those of the
+  other fragments (three AI4SIA button groups all had `d0`: every button opened the first document), and
+  its scripts and theme were no longer isolated. `st_html` now decides once — frame or page, height,
+  base, light scheme, section spacing and zoom (`html_render`) — and the live app and the export both
+  read that decision, so they cannot differ: a frame is exported as an `<iframe srcdoc>` of the same
+  height and document, with the rights of Streamlit's own frame (scripts, clipboard, new tabs,
+  downloads). No option to set. Checked in Chromium, Firefox and WebKit on an exported page with two
+  button groups and a `16vw` size. TikZ diagrams without an explicit height, frames in the live app,
+  are now frames in the export as well.
+
 ## [0.7.87] — 2026-12-06 — stx release deploys with POST /deploy (#165)
 
 ### Fixed
